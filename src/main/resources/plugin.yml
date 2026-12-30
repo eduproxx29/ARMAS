@@ -1,0 +1,10 @@
+name: GunGuard
+version: 2.0
+main: com.eduproxx.gunguard.GunGuard
+api-version: '1.21'
+author: EDUPROXX29
+description: Armas tácticas, lanzacohetes, granadas, armaduras con ventajas/desventajas, Bloque de Armería y captura de 4 equipos.
+commands:
+  gg:
+    description: Comando principal de GunGuard
+    usage: /gg <give|pos1|pos2|arena|win|clear>
