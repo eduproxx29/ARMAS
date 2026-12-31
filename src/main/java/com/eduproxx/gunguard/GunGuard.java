@@ -17,6 +17,7 @@ import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -42,7 +43,7 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
     private static final String LOADOUT_MENU_TITLE = ChatColor.DARK_GRAY + "Armería - Elige tu Clase";
     private static final String CUSTOM_MENU_TITLE = ChatColor.DARK_AQUA + "Personalizar (Máx. 2 Armas)";
     private static final int CAPTURE_SECONDS = 30;
-    private static final int WIN_SCORE = 100;
+    private static final int MATCH_SECONDS = 600; // 10 minutos
 
     private NamespacedKey itemKey, projTypeKey, projGunKey, projShooterKey, projOriginX, projOriginY, projOriginZ, blockTypeKey;
 
@@ -60,7 +61,11 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
     private final List<CapturePoint> capturePoints = new ArrayList<>();
     private final Map<String, Integer> teamScores = new HashMap<>();
     private final Set<UUID> activeGrenades = new HashSet<>();
+
     private boolean gameWon = false;
+    private boolean matchRunning = false;
+    private int matchTimeLeft = MATCH_SECONDS;
+    private BossBar matchBar;
 
     private File arenasFile;
 
@@ -116,16 +121,17 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
     @Override
     public void onDisable() {
         for (CapturePoint cp : capturePoints) cp.bar.removeAll();
+        if (matchBar != null) matchBar.removeAll();
     }
 
     // =========================================================================
-    // 1. COMANDOS (/gg give, pos1, pos2, arena, win, clear)
+    // 1. COMANDOS (/gg give, pos1, pos2, arena, win, clear, match, team)
     // =========================================================================
 
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (args.length == 0) {
-            sender.sendMessage(ChatColor.GOLD + "[GunGuard] Uso: /gg <give|pos1|pos2|arena|win|clear>");
+            sender.sendMessage(ChatColor.GOLD + "[GunGuard] Uso: /gg <give|pos1|pos2|arena|win|clear|match|team>");
             return true;
         }
         String sub = args[0].toLowerCase();
@@ -157,6 +163,57 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
             }
             return true;
         }
+        if (sub.equals("match") && args.length >= 2) {
+            if (args[1].equalsIgnoreCase("start")) {
+                for (String t : List.of("ROJO", "AZUL", "VERDE", "AMARILLO")) teamScores.put(t, 0);
+                for (CapturePoint cp : capturePoints) {
+                    cp.owner = "NEUTRAL";
+                    cp.progress = 0;
+                    cp.capturingTeam = null;
+                    cp.bar.setProgress(0.0);
+                    cp.bar.setTitle(ChatColor.YELLOW + "Punto " + cp.name + " - Neutral");
+                    cp.bar.setColor(BarColor.WHITE);
+                }
+                gameWon = false;
+                matchTimeLeft = MATCH_SECONDS;
+                matchRunning = true;
+                if (matchBar == null) {
+                    matchBar = Bukkit.createBossBar(ChatColor.GOLD + "Iniciando partida...", BarColor.YELLOW, BarStyle.SOLID);
+                }
+                for (Player p : Bukkit.getOnlinePlayers()) matchBar.addPlayer(p);
+                Bukkit.broadcastMessage(ChatColor.GREEN + "[GunGuard] ¡Comienza la partida de 10 minutos! El equipo con más puntos gana.");
+                return true;
+            }
+            if (args[1].equalsIgnoreCase("stop")) {
+                endMatchByTime();
+                return true;
+            }
+        }
+        if (sub.equals("team") && args.length >= 2) {
+            if (args[1].equalsIgnoreCase("remove") && args.length >= 3) {
+                if (args[2].equals("@a")) {
+                    playerTeam.clear();
+                    sender.sendMessage(ChatColor.GREEN + "[GunGuard] Todos los jugadores quedaron sin equipo.");
+                } else {
+                    Player target = Bukkit.getPlayer(args[2]);
+                    if (target != null) {
+                        playerTeam.remove(target.getUniqueId());
+                        sender.sendMessage(ChatColor.GREEN + "[GunGuard] " + target.getName() + " ya no tiene equipo.");
+                    } else {
+                        sender.sendMessage(ChatColor.RED + "Jugador no encontrado.");
+                    }
+                }
+                return true;
+            }
+            if (args.length >= 3) {
+                Player target = Bukkit.getPlayer(args[1]);
+                if (target == null) { sender.sendMessage(ChatColor.RED + "Jugador no encontrado."); return true; }
+                String team = args[2].toUpperCase();
+                playerTeam.put(target.getUniqueId(), team);
+                sender.sendMessage(ChatColor.GREEN + "[GunGuard] " + target.getName() + " asignado al equipo " + team + ".");
+                return true;
+            }
+        }
         if (sub.equals("win") && args.length >= 2) {
             announceWinner(args[1].toUpperCase());
             return true;
@@ -177,8 +234,51 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
         return true;
     }
 
+    private void endMatchByTime() {
+        matchRunning = false;
+        if (matchBar != null) matchBar.removeAll();
+
+        String winner = "EMPATE";
+        int maxScore = -1;
+        boolean tie = false;
+
+        for (Map.Entry<String, Integer> entry : teamScores.entrySet()) {
+            if (entry.getValue() > maxScore) {
+                maxScore = entry.getValue();
+                winner = entry.getKey();
+                tie = false;
+            } else if (entry.getValue() == maxScore && maxScore > 0) {
+                tie = true;
+            }
+        }
+
+        if (maxScore <= 0 || tie) {
+            gameWon = true;
+            Bukkit.broadcastMessage(ChatColor.GOLD + "=====================================");
+            Bukkit.broadcastMessage(ChatColor.YELLOW + "" + ChatColor.BOLD + "¡EMPATE! Ningún equipo superó " + Math.max(0, maxScore) + " puntos.");
+            Bukkit.broadcastMessage(ChatColor.GOLD + "=====================================");
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                p.sendTitle(ChatColor.YELLOW + "¡EMPATE!", ChatColor.WHITE + "Puntaje máximo: " + Math.max(0, maxScore), 10, 80, 20);
+                p.playSound(p.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
+            }
+        } else {
+            announceWinner(winner);
+        }
+
+        for (CapturePoint cp : capturePoints) {
+            cp.owner = "NEUTRAL";
+            cp.progress = 0;
+            cp.capturingTeam = null;
+            cp.bar.setProgress(0.0);
+            cp.bar.setTitle(ChatColor.YELLOW + "Punto " + cp.name + " - Neutral");
+            cp.bar.setColor(BarColor.WHITE);
+        }
+    }
+
     private void announceWinner(String team) {
         gameWon = true;
+        matchRunning = false;
+        if (matchBar != null) matchBar.removeAll();
         Bukkit.broadcastMessage(ChatColor.GOLD + "=====================================");
         Bukkit.broadcastMessage(ChatColor.GREEN + "" + ChatColor.BOLD + "¡EL EQUIPO " + team + " HA GANADO LA PARTIDA!");
         Bukkit.broadcastMessage(ChatColor.GOLD + "=====================================");
@@ -333,6 +433,20 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
             capturePoints.add(new CapturePoint(name, loc));
             event.getPlayer().sendMessage(ChatColor.AQUA + "[GunGuard] Punto de Captura " + name + " (30s) creado.");
         }
+    }
+
+    @EventHandler
+    public void onBlockBreak(BlockBreakEvent event) {
+        Location loc = event.getBlock().getLocation();
+        loadoutBlocks.remove(loc);
+        capturePoints.removeIf(cp -> {
+            if (cp.loc.equals(loc)) {
+                cp.bar.removeAll();
+                event.getPlayer().sendMessage(ChatColor.RED + "[GunGuard] Punto de Captura " + cp.name + " eliminado.");
+                return true;
+            }
+            return false;
+        });
     }
 
     private void cycleAmmo(Player p, String gunId) {
@@ -916,7 +1030,7 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
     }
 
     // =========================================================================
-    // 7. PUNTOS DE CAPTURA (30s, EN DISPUTA, BOSSBAR, VICTORIA)
+    // 7. PUNTOS DE CAPTURA (30s, EN DISPUTA, BOSSBAR, PARTIDA 10 MIN)
     // =========================================================================
 
     private void startCaptureLoop() {
@@ -955,15 +1069,38 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
                             if (cp.progress >= CAPTURE_SECONDS) {
                                 cp.owner = t;
                                 cp.capturingTeam = null;
+                                cp.bar.setColor(BarColor.GREEN);
                                 Bukkit.broadcastMessage(ChatColor.GREEN + "[GunGuard] ¡El equipo " + t + " capturó el Punto " + cp.name + "!");
                             }
                         }
                     }
 
-                    if (!cp.owner.equals("NEUTRAL")) {
-                        int sc = teamScores.getOrDefault(cp.owner, 0) + 1;
-                        teamScores.put(cp.owner, sc);
-                        if (sc >= WIN_SCORE) announceWinner(cp.owner);
+                    if (matchRunning && !cp.owner.equals("NEUTRAL")) {
+                        teamScores.put(cp.owner, teamScores.getOrDefault(cp.owner, 0) + 1);
+                    }
+                }
+
+                if (matchRunning) {
+                    matchTimeLeft--;
+                    int min = matchTimeLeft / 60;
+                    int sec = matchTimeLeft % 60;
+                    String timeStr = String.format("%02d:%02d", min, sec);
+
+                    if (matchBar != null) {
+                        StringBuilder sb = new StringBuilder();
+                        teamScores.forEach((team, sc) -> {
+                            if (sc > 0) sb.append(team).append(": ").append(sc).append("  ");
+                        });
+                        String scores = sb.length() > 0 ? sb.toString().trim() : "Sin puntos";
+                        matchBar.setTitle(ChatColor.GOLD + "Tiempo: " + ChatColor.WHITE + timeStr + ChatColor.GRAY + " | " + scores);
+                        matchBar.setProgress(Math.max(0.0, (double) matchTimeLeft / MATCH_SECONDS));
+                        for (Player p : Bukkit.getOnlinePlayers()) {
+                            if (!matchBar.getPlayers().contains(p)) matchBar.addPlayer(p);
+                        }
+                    }
+
+                    if (matchTimeLeft <= 0) {
+                        endMatchByTime();
                     }
                 }
             }
@@ -1013,9 +1150,13 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
         for (CapturePoint cp : capturePoints) {
             cp.owner = "NEUTRAL"; cp.progress = 0; cp.capturingTeam = null;
             cp.bar.setProgress(0.0); cp.bar.setTitle(ChatColor.YELLOW + "Punto " + cp.name + " - Neutral");
+            cp.bar.setColor(BarColor.WHITE);
         }
         for (String t : teamScores.keySet()) teamScores.put(t, 0);
         gameWon = false;
+        matchRunning = false;
+        matchTimeLeft = MATCH_SECONDS;
+        if (matchBar != null) matchBar.removeAll();
         sender.sendMessage(ChatColor.GREEN + "[GunGuard] Arena '" + name + "' restaurada y puntos reiniciados.");
     }
 
