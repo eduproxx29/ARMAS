@@ -18,6 +18,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -437,7 +438,14 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
 
     @EventHandler
     public void onBlockBreak(BlockBreakEvent event) {
-        Location loc = event.getBlock().getLocation();
+        Block block = event.getBlock();
+        if (isProtectedBlock(block) && event.getPlayer().getGameMode() != GameMode.CREATIVE) {
+            event.setCancelled(true);
+            event.getPlayer().sendMessage(ChatColor.RED + "[GunGuard] No puedes romper un Punto de Captura o Bloque de Armería.");
+            return;
+        }
+
+        Location loc = block.getLocation();
         loadoutBlocks.remove(loc);
         capturePoints.removeIf(cp -> {
             if (cp.loc.equals(loc)) {
@@ -447,6 +455,26 @@ public class GunGuard extends JavaPlugin implements Listener, CommandExecutor {
             }
             return false;
         });
+    }
+
+    // Protege los Puntos de Captura y Bloques de Armería de explosiones
+    @EventHandler
+    public void onEntityExplode(EntityExplodeEvent event) {
+        event.blockList().removeIf(this::isProtectedBlock);
+    }
+
+    @EventHandler
+    public void onBlockExplode(BlockExplodeEvent event) {
+        event.blockList().removeIf(this::isProtectedBlock);
+    }
+
+    private boolean isProtectedBlock(Block block) {
+        Location loc = block.getLocation();
+        if (loadoutBlocks.contains(loc)) return true;
+        for (CapturePoint cp : capturePoints) {
+            if (cp.loc.equals(loc)) return true;
+        }
+        return false;
     }
 
     private void cycleAmmo(Player p, String gunId) {
